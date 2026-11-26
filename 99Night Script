@@ -1,0 +1,1453 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ================= CONFIG =================
+local ITEM_FOLDER_NAME = "Items"
+local MAX_HIGHLIGHTS = 25
+local MAX_ESP_DISTANCE = 400
+local ITEM_TP_OFFSET_Y = 2.0
+local SCRAP_IGNORE_RADIUS = 50
+local INSTANT_PROMPT_MAX_DIST = 25
+
+local STEP_DELAY = 0.08
+local PICKUP_KEY_HOLD = 0.06
+local MAX_PICKUP_RETRIES = 3
+local MAX_CLAIM_RETRIES = 2
+
+local HOME_TP_CFRAME = CFrame.new(0, 10, 0)
+local CAMPFIRE_RETURN_CFRAME = CFrame.new(0, 10, 0)
+local FUEL_RETURN_CFRAME = CFrame.new(0, 10, 0)
+local SCRAP_RETURN_CFRAME = CFrame.new(20.83, 6.25, -5.16)
+
+local PICKUP_KEY = Enum.KeyCode.F
+local DROP_KEY = Enum.KeyCode.F
+local CLAIM_KEY = Enum.KeyCode.E
+local DEFAULT_STOP_AUTO_KEY = Enum.KeyCode.RightShift
+
+local FUEL_LIST = {
+	"All",
+	"Coal",
+	"Fuel Canister",
+	"Oil Barrel",
+}
+
+local SCRAP_LIST = {
+	"All",
+	"Bolt",
+	"Old Radio",
+	"Broken Fan",
+	"Log",
+	"Chair",
+	"Sheet Metal",
+	"Tyre",
+	"Broken Microware",
+	"Old Car Engine",
+	"Metal Chair",
+	"Cultist Gem",
+	"Cake",
+	"Washing Machine",
+}
+
+local CLAIM_LIST = {
+	"All",
+	"Carrot",
+	"Berry",
+	"Revolver Ammo",
+	"Rifle Ammo",
+	"Coin Stack",
+	"Leather Body",
+	"Iron Body",
+	"Thorn Body",
+	"Bandage",
+	"MedKit",
+	"Spear",
+	"Rifle",
+	"Good Axe",
+	"Strong Axe",
+	"Good Sack",
+	"Giant Sack",
+	"Revolver",
+	"Diamond",
+}
+
+local FUEL_LOOKUP = {}
+for i = 2, #FUEL_LIST do FUEL_LOOKUP[FUEL_LIST[i]] = true end
+
+local SCRAP_LOOKUP = {}
+for i = 2, #SCRAP_LIST do SCRAP_LOOKUP[SCRAP_LIST[i]] = true end
+
+local CLAIM_LOOKUP = {}
+for i = 2, #CLAIM_LIST do CLAIM_LOOKUP[CLAIM_LIST[i]] = true end
+
+-- ================= STATE =================
+local espEnabled = false
+local fullbrightEnabled = false
+local instantPickupEnabled = false
+local autoFuelEnabled = false
+local autoScrapEnabled = false
+local autoClaimEnabled = false
+local claimOnceToCamp = false
+local stopAfterReturnPending = false
+local isCleanedUp = false
+local stopAutoKey = DEFAULT_STOP_AUTO_KEY
+
+-- Bag loop state (Fuel / Scrap)
+local autoStep = 0
+local nextStepClock = 0
+local pickupAttempts = 0
+local currentTargetItem = nil
+local currentItemCf = nil
+local currentDestCf = nil
+local targetedItems = {}
+
+-- Claim loop state
+local claimStep = 0
+local nextClaimClock = 0
+local claimAttempts = 0
+local currentClaimItem = nil
+local currentClaimCf = nil
+local claimedItems = {}
+
+local savedCameraMode = nil
+local savedMaxZoom = nil
+local savedMinZoom = nil
+local savedPartStates = {}
+local savedLightingProps = nil
+local savedPromptStates = {}
+
+local selectedFuel = "All"
+local selectedScrap = "All"
+local selectedClaim = "All"
+
+local globalConnections = {}
+local folderConnections = {}
+local promptConnections = {}
+local espObjects = {}
+local pendingEspRetry = {}
+local activeHighlightCount = 0
+local updateTimer = 0
+local activeDropdownCloseFn = nil
+
+-- ================= HELPERS =================
+local function isBagAutoActive()
+	return (autoFuelEnabled or autoScrapEnabled) and not isCleanedUp
+end
+
+local function isClaimAutoActive()
+	return (autoClaimEnabled or claimOnceToCamp) and not isCleanedUp
+end
+
+local function isAnyAutoActive()
+	return isBagAutoActive() or isClaimAutoActive()
+end
+
+local function clearTargetedHistory()
+	table.clear(targetedItems)
+end
+
+local function clearClaimedHistory()
+	table.clear(claimedItems)
+end
+
+local function resetAutoCycleState()
+	autoStep = 0
+	nextStepClock = 0
+	pickupAttempts = 0
+	stopAfterReturnPending = false
+	currentTargetItem = nil
+	currentItemCf = nil
+	currentDestCf = nil
+end
+
+local function resetClaimCycleState()
+	claimStep = 0
+	nextClaimClock = 0
+	claimAttempts = 0
+	currentClaimItem = nil
+	currentClaimCf = nil
+end
+
+local function applyTouchQueryStateToCharacter(char, disableTouchQuery)
+	if not char then return end
+	if disableTouchQuery then
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				if savedPartStates[desc] == nil then
+					savedPartStates[desc] = {
+						CanTouch = desc.CanTouch,
+						CanQuery = desc.CanQuery,
+					}
+				end
+				pcall(function()
+					desc.CanTouch = false
+					desc.CanQuery = false
+				end)
+			end
+		end
+	else
+		for part, state in pairs(savedPartStates) do
+			if part and part.Parent then
+				pcall(function()
+					part.CanTouch = state.CanTouch
+					part.CanQuery = state.CanQuery
+				end)
+			end
+		end
+		table.clear(savedPartStates)
+	end
+end
+
+local function setAutoCharacterState(disableTouchQuery)
+	applyTouchQueryStateToCharacter(LocalPlayer.Character, disableTouchQuery)
+end
+
+-- ================= FULLBRIGHT & INSTANT PICKUP =================
+local function applyFullbrightLighting()
+	pcall(function()
+		if savedLightingProps == nil then
+			savedLightingProps = {
+				Brightness = Lighting.Brightness,
+				ClockTime = Lighting.ClockTime,
+				FogEnd = Lighting.FogEnd,
+				GlobalShadows = Lighting.GlobalShadows,
+				Ambient = Lighting.Ambient,
+				OutdoorAmbient = Lighting.OutdoorAmbient,
+			}
+		end
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(185, 185, 185)
+		Lighting.OutdoorAmbient = Color3.fromRGB(185, 185, 185)
+	end)
+end
+
+local function restoreFullbrightLighting()
+	if savedLightingProps == nil then return end
+	local props = savedLightingProps
+	savedLightingProps = nil
+	pcall(function()
+		Lighting.Brightness = props.Brightness
+		Lighting.ClockTime = props.ClockTime
+		Lighting.FogEnd = props.FogEnd
+		Lighting.GlobalShadows = props.GlobalShadows
+		Lighting.Ambient = props.Ambient
+		Lighting.OutdoorAmbient = props.OutdoorAmbient
+	end)
+end
+
+local function setFullbrightEnabled(enabled)
+	fullbrightEnabled = enabled
+	if enabled then
+		applyFullbrightLighting()
+	else
+		restoreFullbrightLighting()
+	end
+end
+
+local function patchPrompt(prompt)
+	if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Parent then return end
+	pcall(function()
+		if savedPromptStates[prompt] == nil then
+			savedPromptStates[prompt] = {
+				HoldDuration = prompt.HoldDuration,
+				MaxActivationDistance = prompt.MaxActivationDistance,
+			}
+		end
+		prompt.HoldDuration = 0
+		if prompt.MaxActivationDistance < INSTANT_PROMPT_MAX_DIST then
+			prompt.MaxActivationDistance = INSTANT_PROMPT_MAX_DIST
+		end
+	end)
+end
+
+local function clearPromptConnections()
+	for _, conn in ipairs(promptConnections) do
+		if conn then
+			pcall(function() conn:Disconnect() end)
+		end
+	end
+	table.clear(promptConnections)
+end
+
+local function restoreAllPrompts()
+	clearPromptConnections()
+	for prompt, state in pairs(savedPromptStates) do
+		if prompt and prompt.Parent then
+			pcall(function()
+				prompt.HoldDuration = state.HoldDuration
+				prompt.MaxActivationDistance = state.MaxActivationDistance
+			end)
+		end
+	end
+	table.clear(savedPromptStates)
+end
+
+local function setInstantPickupEnabled(enabled)
+	instantPickupEnabled = enabled
+	if enabled then
+		clearPromptConnections()
+		for _, desc in ipairs(Workspace:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") then
+				patchPrompt(desc)
+			end
+		end
+		table.insert(promptConnections, Workspace.DescendantAdded:Connect(function(desc)
+			if instantPickupEnabled and not isCleanedUp and desc:IsA("ProximityPrompt") then
+				patchPrompt(desc)
+			end
+		end))
+	else
+		restoreAllPrompts()
+	end
+end
+
+local function setFirstPersonCamera(enabled)
+	pcall(function()
+		local camera = Workspace.CurrentCamera
+		if enabled then
+			if savedCameraMode == nil then
+				savedCameraMode = LocalPlayer.CameraMode
+				savedMaxZoom = LocalPlayer.CameraMaxZoomDistance
+				savedMinZoom = LocalPlayer.CameraMinZoomDistance
+			end
+			LocalPlayer.CameraMode = Enum.CameraMode.Classic
+			LocalPlayer.CameraMinZoomDistance = 0.5
+			LocalPlayer.CameraMaxZoomDistance = 0.5
+			if camera and camera.CameraType == Enum.CameraType.Scriptable then
+				camera.CameraType = Enum.CameraType.Custom
+			end
+		else
+			if camera then
+				camera.CameraType = Enum.CameraType.Custom
+			end
+			if savedCameraMode ~= nil then
+				LocalPlayer.CameraMode = savedCameraMode
+				LocalPlayer.CameraMinZoomDistance = savedMinZoom
+				LocalPlayer.CameraMaxZoomDistance = savedMaxZoom
+				savedCameraMode = nil
+				savedMaxZoom = nil
+				savedMinZoom = nil
+			end
+		end
+	end)
+end
+
+local function aimCameraStraightDown()
+	if not isAnyAutoActive() and not stopAfterReturnPending then return end
+	pcall(function()
+		local camera = Workspace.CurrentCamera
+		local char = LocalPlayer.Character
+		local head = char and char:FindFirstChild("Head")
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+		local origin = (head and head:IsA("BasePart") and head.Position)
+			or (root and (root.Position + Vector3.new(0, 1.5, 0)))
+			or (camera and camera.CFrame.Position)
+
+		if camera and origin then
+			camera.CameraType = Enum.CameraType.Scriptable
+			camera.CFrame = CFrame.new(origin) * CFrame.Angles(-math.rad(89), 0, 0)
+		end
+	end)
+end
+
+local function getItemFolder()
+	return Workspace:FindFirstChild(ITEM_FOLDER_NAME)
+end
+
+local function getAdorneePart(obj)
+	if not obj or not obj.Parent then return nil end
+	if obj:IsA("BasePart") then
+		return obj
+	elseif obj:IsA("Model") then
+		return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+	elseif obj:IsA("Tool") then
+		local handle = obj:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			return handle
+		end
+		return obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return obj:FindFirstChildWhichIsA("BasePart", true)
+end
+
+-- Lấy CFrame tâm giữa của item
+local function getObjectCFrame(obj)
+	if not obj or not obj.Parent then return nil end
+	if obj:IsA("BasePart") then
+		return obj.CFrame
+	elseif obj:IsA("Model") then
+		local okBox, boxCf = pcall(function()
+			local cf = obj:GetBoundingBox()
+			return cf
+		end)
+		if okBox and boxCf then
+			return boxCf
+		end
+		if obj.PrimaryPart then
+			return obj.PrimaryPart.CFrame
+		end
+		local ok, pivot = pcall(function() return obj:GetPivot() end)
+		if ok and pivot then return pivot end
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		return part and part.CFrame or nil
+	end
+	local part = getAdorneePart(obj)
+	return part and part.CFrame or nil
+end
+
+local function getPlayerRoot()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+end
+
+local function pivotToCFrame(targetCFrame)
+	local char = LocalPlayer.Character
+	local root = getPlayerRoot()
+	if not char or not root or not targetCFrame then return end
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		if char.PrimaryPart then
+			char:PivotTo(targetCFrame)
+		else
+			root.CFrame = targetCFrame
+		end
+	end)
+end
+
+local function teleportPlayerTo(targetCFrame)
+	if not isAnyAutoActive() and not stopAfterReturnPending then return end
+	pivotToCFrame(targetCFrame)
+end
+
+local function pressKey(keyCode)
+	if not isAnyAutoActive() and not stopAfterReturnPending then return end
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+	end)
+	task.delay(PICKUP_KEY_HOLD, function()
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+		end)
+	end)
+end
+
+local function isBagTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	local n = string.lower(tool.Name)
+	return string.find(n, "sack", 1, true)
+		or string.find(n, "bag", 1, true)
+		or string.find(n, "pouch", 1, true)
+		or string.find(n, "pack", 1, true)
+end
+
+local function findBagTool()
+	local char = LocalPlayer.Character
+	if char then
+		for _, child in ipairs(char:GetChildren()) do
+			if isBagTool(child) then
+				return child
+			end
+		end
+	end
+
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if backpack then
+		for _, child in ipairs(backpack:GetChildren()) do
+			if isBagTool(child) then
+				return child
+			end
+		end
+	end
+
+	return nil
+end
+
+local function equipBag()
+	if not isBagAutoActive() and not stopAfterReturnPending then return false end
+	local char = LocalPlayer.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	local bag = findBagTool()
+	if not bag then return false end
+
+	if bag.Parent == char then
+		return true
+	end
+
+	if humanoid and backpack and bag.Parent == backpack then
+		pcall(function()
+			humanoid:EquipTool(bag)
+		end)
+	end
+
+	return bag.Parent == char
+end
+
+local function syncAutoRuntimeState()
+	local active = isAnyAutoActive() or stopAfterReturnPending
+	setAutoCharacterState(active)
+	if isAnyAutoActive() then
+		setFirstPersonCamera(true)
+	elseif not stopAfterReturnPending then
+		resetAutoCycleState()
+		resetClaimCycleState()
+		setFirstPersonCamera(false)
+	end
+end
+
+-- ================= ESP LOGIC =================
+local function removeEspFor(obj)
+	pendingEspRetry[obj] = nil
+	local data = espObjects[obj]
+	if not data then return end
+	if data.highlight then
+		pcall(function() data.highlight:Destroy() end)
+		if data.hasHighlight then
+			activeHighlightCount = math.max(0, activeHighlightCount - 1)
+		end
+	end
+	if data.billboard then
+		pcall(function() data.billboard:Destroy() end)
+	end
+	espObjects[obj] = nil
+end
+
+local function createEspFor(obj)
+	if not espEnabled or not obj or not obj.Parent or espObjects[obj] then return end
+	local adornee = getAdorneePart(obj)
+	if not adornee then return end
+
+	local hl = nil
+	local addedHighlight = false
+
+	if activeHighlightCount < MAX_HIGHLIGHTS then
+		local ok = pcall(function()
+			local h = Instance.new("Highlight")
+			h.Name = "ItemEspHighlight"
+			h.Adornee = obj:IsA("BasePart") and adornee or obj
+			h.FillColor = Color3.fromRGB(255, 220, 40)
+			h.FillTransparency = 0.45
+			h.OutlineColor = Color3.fromRGB(255, 255, 255)
+			h.OutlineTransparency = 0
+			h.Parent = obj
+			hl = h
+		end)
+		if ok and hl then
+			addedHighlight = true
+			activeHighlightCount += 1
+		end
+	end
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "ItemEspTag"
+	billboard.Size = UDim2.new(0, 190, 0, 36)
+	billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Adornee = adornee
+	billboard.Parent = adornee
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 1, 0)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(255, 235, 80)
+	label.TextStrokeTransparency = 0
+	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 13
+	label.Text = obj.Name
+	label.Parent = billboard
+
+	espObjects[obj] = {
+		highlight = hl,
+		hasHighlight = addedHighlight,
+		billboard = billboard,
+		label = label,
+		adornee = adornee,
+	}
+end
+
+local function clearAllEsp()
+	table.clear(pendingEspRetry)
+	for obj in pairs(espObjects) do
+		removeEspFor(obj)
+	end
+	table.clear(espObjects)
+	activeHighlightCount = 0
+end
+
+local function scanOnce()
+	clearAllEsp()
+	if not espEnabled then return end
+	local folder = getItemFolder()
+	if not folder then return end
+	for _, child in ipairs(folder:GetChildren()) do
+		createEspFor(child)
+	end
+end
+
+local function clearFolderConnections()
+	for _, conn in ipairs(folderConnections) do
+		if conn then conn:Disconnect() end
+	end
+	table.clear(folderConnections)
+end
+
+local function watchItemFolder(folder)
+	clearFolderConnections()
+	if not folder then return end
+
+	table.insert(folderConnections, folder.ChildAdded:Connect(function(child)
+		if not espEnabled then return end
+		if getAdorneePart(child) then
+			createEspFor(child)
+		else
+			pendingEspRetry[child] = os.clock() + 1
+		end
+	end))
+
+	table.insert(folderConnections, folder.ChildRemoved:Connect(function(child)
+		removeEspFor(child)
+	end))
+end
+
+-- ================= AUTO BAG LOOT LOGIC =================
+local function getTargetDestination(name)
+	if autoFuelEnabled then
+		if (selectedFuel == "All" and FUEL_LOOKUP[name]) or (selectedFuel ~= "All" and name == selectedFuel) then
+			return FUEL_RETURN_CFRAME, false
+		end
+	end
+	if autoScrapEnabled then
+		if (selectedScrap == "All" and SCRAP_LOOKUP[name]) or (selectedScrap ~= "All" and name == selectedScrap) then
+			return SCRAP_RETURN_CFRAME, true
+		end
+	end
+	return nil, false
+end
+
+local function findNearestTargetItem()
+	local folder = getItemFolder()
+	local root = getPlayerRoot()
+	if not folder or not root then return nil end
+
+	local nearestItem = nil
+	local nearestCf = nil
+	local targetDest = nil
+	local minDistance = math.huge
+	local playerPos = root.Position
+
+	for _, child in ipairs(folder:GetChildren()) do
+		if child.Parent and not targetedItems[child] then
+			local destCf, isScrapItem = getTargetDestination(child.Name)
+			if destCf then
+				local cf = getObjectCFrame(child)
+				if cf then
+					local nearGrinder = isScrapItem and ((cf.Position - SCRAP_RETURN_CFRAME.Position).Magnitude <= SCRAP_IGNORE_RADIUS)
+					if not nearGrinder and (cf.Position - destCf.Position).Magnitude > 8 then
+						local dist = (cf.Position - playerPos).Magnitude
+						if dist < minDistance then
+							minDistance = dist
+							nearestItem = child
+							nearestCf = cf
+							targetDest = destCf
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return nearestItem, nearestCf, targetDest
+end
+
+local function isClaimTargetName(name)
+	if not name then return false end
+	if selectedClaim == "All" then
+		return CLAIM_LOOKUP[name] == true
+	end
+	return name == selectedClaim
+end
+
+local function findNearestClaimItem()
+	local folder = getItemFolder()
+	local root = getPlayerRoot()
+	if not folder or not root then return nil end
+
+	local nearestItem = nil
+	local nearestCf = nil
+	local minDistance = math.huge
+	local playerPos = root.Position
+
+	for _, child in ipairs(folder:GetChildren()) do
+		if child.Parent and not claimedItems[child] and isClaimTargetName(child.Name) then
+			local cf = getObjectCFrame(child)
+			if cf then
+				local dist = (cf.Position - playerPos).Magnitude
+				if dist < minDistance then
+					minDistance = dist
+					nearestItem = child
+					nearestCf = cf
+				end
+			end
+		end
+	end
+
+	return nearestItem, nearestCf
+end
+
+local function finishStopAfterReturn()
+	stopAfterReturnPending = false
+	resetAutoCycleState()
+	if not isAnyAutoActive() then
+		resetClaimCycleState()
+		setAutoCharacterState(false)
+		setFirstPersonCamera(false)
+	end
+end
+
+local function finishSingleClaimToCamp()
+	claimOnceToCamp = false
+	resetClaimCycleState()
+	pivotToCFrame(CAMPFIRE_RETURN_CFRAME)
+	if not isAnyAutoActive() and not stopAfterReturnPending then
+		setAutoCharacterState(false)
+		setFirstPersonCamera(false)
+	end
+end
+
+local function setNextStepDelay(delaySec)
+	nextStepClock = os.clock() + (delaySec or STEP_DELAY)
+end
+
+local function setNextClaimDelay(delaySec)
+	nextClaimClock = os.clock() + (delaySec or STEP_DELAY)
+end
+
+local function stepClaimPerFrame(now)
+	if not isClaimAutoActive() then
+		resetClaimCycleState()
+		if not isAnyAutoActive() and not stopAfterReturnPending then
+			setAutoCharacterState(false)
+			setFirstPersonCamera(false)
+		end
+		return
+	end
+
+	setAutoCharacterState(true)
+	setFirstPersonCamera(true)
+
+	if now < nextClaimClock then
+		return
+	end
+
+	if claimStep == 0 then
+		local item, itemCf = findNearestClaimItem()
+		if item and itemCf then
+			claimedItems[item] = true
+			currentClaimItem = item
+			currentClaimCf = itemCf
+			claimAttempts = 0
+			claimStep = 1
+			setNextClaimDelay(0.04)
+		elseif claimOnceToCamp then
+			finishSingleClaimToCamp()
+		end
+	elseif claimStep == 1 then
+		local freshCf = (currentClaimItem and currentClaimItem.Parent and getObjectCFrame(currentClaimItem)) or currentClaimCf
+		if freshCf then
+			currentClaimCf = freshCf
+			teleportPlayerTo(CFrame.new(freshCf.Position + Vector3.new(0, ITEM_TP_OFFSET_Y, 0)))
+		end
+		claimStep = 2
+		setNextClaimDelay(0.05)
+	elseif claimStep == 2 then
+		aimCameraStraightDown()
+		claimStep = 3
+		setNextClaimDelay(0.04)
+	elseif claimStep == 3 then
+		pressKey(CLAIM_KEY)
+		claimAttempts += 1
+		claimStep = 4
+		setNextClaimDelay(0.10)
+	elseif claimStep == 4 then
+		if currentClaimItem and currentClaimItem.Parent and claimAttempts < MAX_CLAIM_RETRIES then
+			local freshCf = getObjectCFrame(currentClaimItem) or currentClaimCf
+			if freshCf then
+				teleportPlayerTo(CFrame.new(freshCf.Position + Vector3.new(0, ITEM_TP_OFFSET_Y, 0)))
+			end
+			aimCameraStraightDown()
+			pressKey(CLAIM_KEY)
+			claimAttempts += 1
+			setNextClaimDelay(0.10)
+			return
+		end
+
+		if claimOnceToCamp then
+			finishSingleClaimToCamp()
+			return
+		end
+
+		resetClaimCycleState()
+		setNextClaimDelay(0.06)
+	end
+end
+
+-- Chạy từng bước ở mỗi khung hình Heartbeat
+local function stepAutoPerFrame(now)
+	local allowBagRun = isBagAutoActive() or stopAfterReturnPending
+	if not allowBagRun then
+		resetAutoCycleState()
+		if not isAnyAutoActive() then
+			setAutoCharacterState(false)
+			setFirstPersonCamera(false)
+		end
+		return
+	end
+
+	setAutoCharacterState(true)
+	if isBagAutoActive() then
+		setFirstPersonCamera(true)
+	end
+
+	if now < nextStepClock then
+		return
+	end
+
+	if autoStep == 0 then
+		if stopAfterReturnPending then
+			finishStopAfterReturn()
+			return
+		end
+		local item, itemCf, destCf = findNearestTargetItem()
+		if item and itemCf and destCf then
+			targetedItems[item] = true
+			currentTargetItem = item
+			currentItemCf = itemCf
+			currentDestCf = destCf
+			pickupAttempts = 0
+			equipBag()
+			autoStep = 1
+			setNextStepDelay(0.04)
+		end
+	elseif autoStep == 1 then
+		local freshCf = (currentTargetItem and currentTargetItem.Parent and getObjectCFrame(currentTargetItem)) or currentItemCf
+		if freshCf then
+			currentItemCf = freshCf
+			teleportPlayerTo(CFrame.new(freshCf.Position + Vector3.new(0, ITEM_TP_OFFSET_Y, 0)))
+		end
+		equipBag()
+		autoStep = 2
+		setNextStepDelay(0.05)
+	elseif autoStep == 2 then
+		equipBag()
+		aimCameraStraightDown()
+		autoStep = 3
+		setNextStepDelay(0.04)
+	elseif autoStep == 3 then
+		pressKey(PICKUP_KEY)
+		pickupAttempts += 1
+		autoStep = 4
+		setNextStepDelay(0.12)
+	elseif autoStep == 4 then
+		-- Nếu item vẫn còn trong folder và chưa đủ số lần thử thì thử lại 1 nhịp ngắn
+		if currentTargetItem and currentTargetItem.Parent and pickupAttempts < MAX_PICKUP_RETRIES then
+			local freshCf = getObjectCFrame(currentTargetItem) or currentItemCf
+			if freshCf then
+				teleportPlayerTo(CFrame.new(freshCf.Position + Vector3.new(0, ITEM_TP_OFFSET_Y, 0)))
+			end
+			aimCameraStraightDown()
+			pressKey(PICKUP_KEY)
+			pickupAttempts += 1
+			setNextStepDelay(0.12)
+			return
+		end
+
+		if currentDestCf then
+			teleportPlayerTo(currentDestCf * CFrame.new(0, 2, 0))
+		end
+		autoStep = 5
+		setNextStepDelay(0.06)
+	elseif autoStep == 5 then
+		aimCameraStraightDown()
+		autoStep = 6
+		setNextStepDelay(0.05)
+	elseif autoStep == 6 then
+		pressKey(DROP_KEY)
+		if stopAfterReturnPending then
+			setNextStepDelay(0.08)
+			autoStep = 7
+		else
+			resetAutoCycleState()
+			setNextStepDelay(0.08)
+		end
+	elseif autoStep == 7 then
+		finishStopAfterReturn()
+	end
+end
+
+table.insert(globalConnections, RunService.Heartbeat:Connect(function(dt)
+	if isCleanedUp then return end
+
+	if fullbrightEnabled then
+		applyFullbrightLighting()
+	end
+
+	local now = os.clock()
+	stepAutoPerFrame(now)
+	stepClaimPerFrame(now)
+
+	if espEnabled then
+		for obj, deadline in pairs(pendingEspRetry) do
+			if not obj or not obj.Parent or now >= deadline then
+				pendingEspRetry[obj] = nil
+			elseif getAdorneePart(obj) then
+				pendingEspRetry[obj] = nil
+				createEspFor(obj)
+			end
+		end
+
+		updateTimer += dt
+		if updateTimer >= 0.15 then
+			updateTimer = 0
+			local root = getPlayerRoot()
+			if root then
+				for obj, data in pairs(espObjects) do
+					if not obj.Parent or not data.adornee or not data.adornee.Parent then
+						removeEspFor(obj)
+					else
+						local dist = (data.adornee.Position - root.Position).Magnitude
+						local visible = dist <= MAX_ESP_DISTANCE
+						if data.billboard then
+							data.billboard.Enabled = visible
+						end
+						if visible and data.label then
+							data.label.Text = string.format("%s [%d]", obj.Name, math.floor(dist))
+						end
+					end
+				end
+			end
+		end
+	end
+end))
+
+table.insert(globalConnections, LocalPlayer.CharacterAdded:Connect(function(char)
+	if isCleanedUp then return end
+	table.clear(savedPartStates)
+	if isAnyAutoActive() or stopAfterReturnPending then
+		task.defer(function()
+			if not isCleanedUp and (isAnyAutoActive() or stopAfterReturnPending) then
+				applyTouchQueryStateToCharacter(char, true)
+			end
+		end)
+	end
+end))
+
+local initialFolder = getItemFolder()
+if initialFolder then
+	watchItemFolder(initialFolder)
+end
+
+table.insert(globalConnections, Workspace.ChildAdded:Connect(function(child)
+	if child.Name == ITEM_FOLDER_NAME then
+		watchItemFolder(child)
+		if espEnabled then
+			scanOnce()
+		end
+	end
+end))
+
+table.insert(globalConnections, Workspace.ChildRemoved:Connect(function(child)
+	if child.Name == ITEM_FOLDER_NAME then
+		clearFolderConnections()
+		clearAllEsp()
+	end
+end))
+
+-- ================= GUI =================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "WorkspaceItemsEspGui"
+ScreenGui.ResetOnSpawn = false
+pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
+if not ScreenGui.Parent then
+	ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 260, 0, 336)
+MainFrame.Position = UDim2.new(0.5, -130, 0.2, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -36, 0, 24)
+TitleLabel.Position = UDim2.new(0, 10, 0, 4)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "99 Nights Utility"
+TitleLabel.TextColor3 = Color3.fromRGB(235, 235, 245)
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 13
+TitleLabel.Parent = MainFrame
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 24, 0, 24)
+CloseBtn.Position = UDim2.new(1, -28, 0, 4)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(205, 65, 65)
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 13
+CloseBtn.Parent = MainFrame
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+local EspToggleBtn = Instance.new("TextButton")
+EspToggleBtn.Size = UDim2.new(0, 240, 0, 30)
+EspToggleBtn.Position = UDim2.new(0.5, -120, 0, 32)
+EspToggleBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+EspToggleBtn.Text = "Item ESP: OFF"
+EspToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+EspToggleBtn.Font = Enum.Font.GothamSemibold
+EspToggleBtn.TextSize = 12
+EspToggleBtn.Parent = MainFrame
+Instance.new("UICorner", EspToggleBtn).CornerRadius = UDim.new(0, 6)
+
+-- Hàng nút mới: Trái = Fullbright, Phải = Instant Pickup
+local FullbrightBtn = Instance.new("TextButton")
+FullbrightBtn.Size = UDim2.new(0, 116, 0, 30)
+FullbrightBtn.Position = UDim2.new(0, 10, 0, 68)
+FullbrightBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+FullbrightBtn.Text = "Fullbright: OFF"
+FullbrightBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+FullbrightBtn.Font = Enum.Font.GothamSemibold
+FullbrightBtn.TextSize = 12
+FullbrightBtn.Parent = MainFrame
+Instance.new("UICorner", FullbrightBtn).CornerRadius = UDim.new(0, 6)
+
+local InstantPickupBtn = Instance.new("TextButton")
+InstantPickupBtn.Size = UDim2.new(0, 116, 0, 30)
+InstantPickupBtn.Position = UDim2.new(1, -126, 0, 68)
+InstantPickupBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+InstantPickupBtn.Text = "Instant Pickup: OFF"
+InstantPickupBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+InstantPickupBtn.Font = Enum.Font.GothamSemibold
+InstantPickupBtn.TextSize = 12
+InstantPickupBtn.Parent = MainFrame
+Instance.new("UICorner", InstantPickupBtn).CornerRadius = UDim.new(0, 6)
+
+-- Hàng 2 nút: Trái = Auto Fuel, Phải = Auto Scrap
+local AutoFuelBtn = Instance.new("TextButton")
+AutoFuelBtn.Size = UDim2.new(0, 116, 0, 32)
+AutoFuelBtn.Position = UDim2.new(0, 10, 0, 104)
+AutoFuelBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+AutoFuelBtn.Text = "Auto Fuel: OFF"
+AutoFuelBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoFuelBtn.Font = Enum.Font.GothamSemibold
+AutoFuelBtn.TextSize = 12
+AutoFuelBtn.Parent = MainFrame
+Instance.new("UICorner", AutoFuelBtn).CornerRadius = UDim.new(0, 6)
+
+local AutoScrapBtn = Instance.new("TextButton")
+AutoScrapBtn.Size = UDim2.new(0, 116, 0, 32)
+AutoScrapBtn.Position = UDim2.new(1, -126, 0, 104)
+AutoScrapBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+AutoScrapBtn.Text = "Auto Scrap: OFF"
+AutoScrapBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoScrapBtn.Font = Enum.Font.GothamSemibold
+AutoScrapBtn.TextSize = 12
+AutoScrapBtn.Parent = MainFrame
+Instance.new("UICorner", AutoScrapBtn).CornerRadius = UDim.new(0, 6)
+
+-- Hàm tạo Dropdown
+local function createDropdown(parent, config)
+	local options = config.options or {}
+	local selected = config.default or options[1] or "None"
+	local isOpen = false
+
+	local container = Instance.new("Frame")
+	container.Size = config.size or UDim2.new(0, 116, 0, 32)
+	container.Position = config.position or UDim2.new(0, 10, 0, 144)
+	container.BackgroundTransparency = 1
+	container.ZIndex = 10
+	container.Parent = parent
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 1, 0)
+	btn.BackgroundColor3 = Color3.fromRGB(45, 45, 56)
+	btn.TextColor3 = Color3.fromRGB(240, 240, 250)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 11
+	btn.TextTruncate = Enum.TextTruncate.AtEnd
+	btn.Text = (config.title and (config.title .. ": " .. selected) or selected) .. " ▼"
+	btn.ZIndex = 11
+	btn.Parent = container
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local listHeight = math.min(#options * 24 + 6, 132)
+	local listFrame = Instance.new("ScrollingFrame")
+	listFrame.Size = UDim2.new(1, 0, 0, listHeight)
+	listFrame.Position = UDim2.new(0, 0, 1, 4)
+	listFrame.BackgroundColor3 = Color3.fromRGB(34, 34, 42)
+	listFrame.BorderSizePixel = 0
+	listFrame.ScrollBarThickness = 3
+	listFrame.CanvasSize = UDim2.new(0, 0, 0, #options * 24 + 6)
+	listFrame.Visible = false
+	listFrame.ZIndex = 20
+	listFrame.Parent = container
+	Instance.new("UICorner", listFrame).CornerRadius = UDim.new(0, 6)
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 2)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = listFrame
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 3)
+	pad.PaddingBottom = UDim.new(0, 3)
+	pad.PaddingLeft = UDim.new(0, 3)
+	pad.PaddingRight = UDim.new(0, 3)
+	pad.Parent = listFrame
+
+	local function closeMenu()
+		isOpen = false
+		listFrame.Visible = false
+		btn.Text = (config.title and (config.title .. ": " .. selected) or selected) .. " ▼"
+		if activeDropdownCloseFn == closeMenu then
+			activeDropdownCloseFn = nil
+		end
+	end
+
+	local function openMenu()
+		if activeDropdownCloseFn and activeDropdownCloseFn ~= closeMenu then
+			activeDropdownCloseFn()
+		end
+		isOpen = true
+		listFrame.Visible = true
+		btn.Text = (config.title and (config.title .. ": " .. selected) or selected) .. " ▲"
+		activeDropdownCloseFn = closeMenu
+	end
+
+	btn.MouseButton1Click:Connect(function()
+		if isOpen then closeMenu() else openMenu() end
+	end)
+
+	for i, opt in ipairs(options) do
+		local itemBtn = Instance.new("TextButton")
+		itemBtn.Size = UDim2.new(1, 0, 0, 22)
+		itemBtn.LayoutOrder = i
+		itemBtn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
+		itemBtn.TextColor3 = Color3.fromRGB(235, 235, 245)
+		itemBtn.Font = Enum.Font.Gotham
+		itemBtn.TextSize = 11
+		itemBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		itemBtn.Text = tostring(opt)
+		itemBtn.ZIndex = 21
+		itemBtn.Parent = listFrame
+		Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+
+		itemBtn.MouseButton1Click:Connect(function()
+			selected = opt
+			closeMenu()
+			if config.onSelect then config.onSelect(opt) end
+		end)
+	end
+
+	return {
+		Container = container,
+		Close = closeMenu,
+		GetSelected = function() return selected end,
+	}
+end
+
+-- Hàng 2 Dropdown: Trái = Fuel, Phải = Scrap
+local fuelDropdown = createDropdown(MainFrame, {
+	title = "Fuel",
+	options = FUEL_LIST,
+	default = selectedFuel,
+	position = UDim2.new(0, 10, 0, 144),
+	size = UDim2.new(0, 116, 0, 32),
+	onSelect = function(val)
+		selectedFuel = val
+	end,
+})
+
+local scrapDropdown = createDropdown(MainFrame, {
+	title = "Scrap",
+	options = SCRAP_LIST,
+	default = selectedScrap,
+	position = UDim2.new(1, -126, 0, 144),
+	size = UDim2.new(0, 116, 0, 32),
+	onSelect = function(val)
+		selectedScrap = val
+	end,
+})
+
+-- Hàng Auto Claim: Trái = Nút Auto Claim, Phải = Dropdown Claim
+local AutoClaimBtn = Instance.new("TextButton")
+AutoClaimBtn.Size = UDim2.new(0, 116, 0, 32)
+AutoClaimBtn.Position = UDim2.new(0, 10, 0, 184)
+AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+AutoClaimBtn.Text = "Auto Claim: OFF"
+AutoClaimBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoClaimBtn.Font = Enum.Font.GothamSemibold
+AutoClaimBtn.TextSize = 12
+AutoClaimBtn.Parent = MainFrame
+Instance.new("UICorner", AutoClaimBtn).CornerRadius = UDim.new(0, 6)
+
+local claimDropdown = createDropdown(MainFrame, {
+	title = "Claim",
+	options = CLAIM_LIST,
+	default = selectedClaim,
+	position = UDim2.new(1, -126, 0, 184),
+	size = UDim2.new(0, 116, 0, 32),
+	onSelect = function(val)
+		selectedClaim = val
+	end,
+})
+
+-- Nút Claim 1 lần rồi về lửa trại
+local ClaimOnceCampBtn = Instance.new("TextButton")
+ClaimOnceCampBtn.Size = UDim2.new(0, 240, 0, 30)
+ClaimOnceCampBtn.Position = UDim2.new(0.5, -120, 0, 224)
+ClaimOnceCampBtn.BackgroundColor3 = Color3.fromRGB(165, 115, 40)
+ClaimOnceCampBtn.Text = "Claim 1x -> Camp"
+ClaimOnceCampBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ClaimOnceCampBtn.Font = Enum.Font.GothamSemibold
+ClaimOnceCampBtn.TextSize = 12
+ClaimOnceCampBtn.Parent = MainFrame
+Instance.new("UICorner", ClaimOnceCampBtn).CornerRadius = UDim.new(0, 6)
+
+-- Nút TP về tọa độ (0, 10, 0)
+local TpHomeBtn = Instance.new("TextButton")
+TpHomeBtn.Size = UDim2.new(0, 240, 0, 30)
+TpHomeBtn.Position = UDim2.new(0.5, -120, 0, 260)
+TpHomeBtn.BackgroundColor3 = Color3.fromRGB(55, 95, 165)
+TpHomeBtn.Text = "TP 0, 10, 0"
+TpHomeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TpHomeBtn.Font = Enum.Font.GothamSemibold
+TpHomeBtn.TextSize = 12
+TpHomeBtn.Parent = MainFrame
+Instance.new("UICorner", TpHomeBtn).CornerRadius = UDim.new(0, 6)
+
+-- Ô nhập phím tắt dừng tính năng Auto ở dưới cùng
+local StopKeyBox = Instance.new("TextBox")
+StopKeyBox.Size = UDim2.new(0, 240, 0, 28)
+StopKeyBox.Position = UDim2.new(0.5, -120, 0, 296)
+StopKeyBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+StopKeyBox.TextColor3 = Color3.fromRGB(240, 240, 250)
+StopKeyBox.PlaceholderText = "Phim dung Auto (vd: F6, Q, RightShift)"
+StopKeyBox.Font = Enum.Font.GothamSemibold
+StopKeyBox.TextSize = 11
+StopKeyBox.ClearTextOnFocus = true
+StopKeyBox.Text = "Stop Auto Key: " .. stopAutoKey.Name
+StopKeyBox.Parent = MainFrame
+Instance.new("UICorner", StopKeyBox).CornerRadius = UDim.new(0, 6)
+
+local function resolveKeyCode(rawText)
+	if not rawText or rawText == "" then return nil end
+	local clean = string.gsub(string.upper(rawText), "%s+", "")
+	clean = string.gsub(clean, "^ENUM%.KEYCODE%.", "")
+	if Enum.KeyCode[clean] then
+		return Enum.KeyCode[clean]
+	end
+	for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
+		if string.upper(kc.Name) == clean then
+			return kc
+		end
+	end
+	return nil
+end
+
+local function stopAutoFeatures(forceImmediate)
+	autoFuelEnabled = false
+	autoScrapEnabled = false
+	autoClaimEnabled = false
+	claimOnceToCamp = false
+	AutoFuelBtn.Text = "Auto Fuel: OFF"
+	AutoFuelBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+	AutoScrapBtn.Text = "Auto Scrap: OFF"
+	AutoScrapBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+	AutoClaimBtn.Text = "Auto Claim: OFF"
+	AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+
+	clearClaimedHistory()
+	resetClaimCycleState()
+
+	if forceImmediate or autoStep == 0 then
+		clearTargetedHistory()
+		finishStopAfterReturn()
+	else
+		stopAfterReturnPending = true
+		setAutoCharacterState(true)
+	end
+end
+
+local function cleanupAll()
+	if isCleanedUp then return end
+	isCleanedUp = true
+	espEnabled = false
+	setFullbrightEnabled(false)
+	setInstantPickupEnabled(false)
+	stopAutoFeatures(true)
+	pcall(function() fuelDropdown.Close() end)
+	pcall(function() scrapDropdown.Close() end)
+	pcall(function() claimDropdown.Close() end)
+	clearAllEsp()
+	clearFolderConnections()
+	for _, conn in ipairs(globalConnections) do
+		if conn then
+			pcall(function() conn:Disconnect() end)
+		end
+	end
+	table.clear(globalConnections)
+	pcall(function() ScreenGui:Destroy() end)
+end
+
+StopKeyBox.FocusLost:Connect(function()
+	local parsed = resolveKeyCode(StopKeyBox.Text)
+	if parsed then
+		stopAutoKey = parsed
+	end
+	StopKeyBox.Text = "Stop Auto Key: " .. stopAutoKey.Name
+end)
+
+table.insert(globalConnections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if StopKeyBox:IsFocused() and input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+		stopAutoKey = input.KeyCode
+		StopKeyBox.Text = "Stop Auto Key: " .. stopAutoKey.Name
+		StopKeyBox:ReleaseFocus()
+		return
+	end
+
+	if not gameProcessed and input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == stopAutoKey then
+		stopAutoFeatures(false)
+	end
+end))
+
+-- ================= BUTTON EVENTS =================
+EspToggleBtn.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	if espEnabled then
+		EspToggleBtn.Text = "Item ESP: ON"
+		EspToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+		scanOnce()
+	else
+		EspToggleBtn.Text = "Item ESP: OFF"
+		EspToggleBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+		clearAllEsp()
+	end
+end)
+
+FullbrightBtn.MouseButton1Click:Connect(function()
+	setFullbrightEnabled(not fullbrightEnabled)
+	if fullbrightEnabled then
+		FullbrightBtn.Text = "Fullbright: ON"
+		FullbrightBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+	else
+		FullbrightBtn.Text = "Fullbright: OFF"
+		FullbrightBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+	end
+end)
+
+InstantPickupBtn.MouseButton1Click:Connect(function()
+	setInstantPickupEnabled(not instantPickupEnabled)
+	if instantPickupEnabled then
+		InstantPickupBtn.Text = "Instant Pickup: ON"
+		InstantPickupBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+	else
+		InstantPickupBtn.Text = "Instant Pickup: OFF"
+		InstantPickupBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+	end
+end)
+
+AutoFuelBtn.MouseButton1Click:Connect(function()
+	autoFuelEnabled = not autoFuelEnabled
+	if autoFuelEnabled then
+		stopAfterReturnPending = false
+		AutoFuelBtn.Text = "Auto Fuel: ON"
+		AutoFuelBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+		syncAutoRuntimeState()
+	else
+		AutoFuelBtn.Text = "Auto Fuel: OFF"
+		AutoFuelBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+		if not autoScrapEnabled and autoStep > 0 then
+			stopAfterReturnPending = true
+			setAutoCharacterState(true)
+		else
+			if not autoScrapEnabled then
+				clearTargetedHistory()
+			end
+			syncAutoRuntimeState()
+		end
+	end
+end)
+
+AutoScrapBtn.MouseButton1Click:Connect(function()
+	autoScrapEnabled = not autoScrapEnabled
+	if autoScrapEnabled then
+		stopAfterReturnPending = false
+		AutoScrapBtn.Text = "Auto Scrap: ON"
+		AutoScrapBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+		syncAutoRuntimeState()
+	else
+		AutoScrapBtn.Text = "Auto Scrap: OFF"
+		AutoScrapBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+		if not autoFuelEnabled and autoStep > 0 then
+			stopAfterReturnPending = true
+			setAutoCharacterState(true)
+		else
+			if not autoFuelEnabled then
+				clearTargetedHistory()
+			end
+			syncAutoRuntimeState()
+		end
+	end
+end)
+
+AutoClaimBtn.MouseButton1Click:Connect(function()
+	autoClaimEnabled = not autoClaimEnabled
+	if autoClaimEnabled then
+		claimOnceToCamp = false
+		AutoClaimBtn.Text = "Auto Claim: ON"
+		AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+		syncAutoRuntimeState()
+	else
+		AutoClaimBtn.Text = "Auto Claim: OFF"
+		AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+		clearClaimedHistory()
+		resetClaimCycleState()
+		syncAutoRuntimeState()
+	end
+end)
+
+ClaimOnceCampBtn.MouseButton1Click:Connect(function()
+	autoClaimEnabled = false
+	AutoClaimBtn.Text = "Auto Claim: OFF"
+	AutoClaimBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 78)
+	clearClaimedHistory()
+	resetClaimCycleState()
+	claimOnceToCamp = true
+	nextClaimClock = 0
+	syncAutoRuntimeState()
+end)
+
+TpHomeBtn.MouseButton1Click:Connect(function()
+	pivotToCFrame(HOME_TP_CFRAME)
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	cleanupAll()
+end)
