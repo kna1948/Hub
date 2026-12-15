@@ -1,0 +1,813 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local QUEST_POS = {
+	[1] = Vector2.new(972, 347),
+	[2] = Vector2.new(972, 406),
+}
+
+local FarmList = {
+	{
+		MinLv = 700,
+		MaxLv = 724,
+		QuestNpcPos = CFrame.new(-426.9, 73.0, 1834.6),
+		QuestPos = 1,
+		Mobs = "Raider",
+		MobPos = CFrame.new(-151.4, 39.1, 2377.7),
+	},
+	{
+		MinLv = 725,
+		MaxLv = 774,
+		QuestNpcPos = CFrame.new(-426.9, 73.0, 1834.6),
+		QuestPos = 2,
+		Mobs = "Mercenary",
+		MobPos = CFrame.new(-1032.2, 73.0, 1429.4),
+	},
+	{
+		MinLv = 775,
+		MaxLv = 799,
+		QuestNpcPos = CFrame.new(637.0, 73.3, 918.2),
+		QuestPos = 1,
+		Mobs = "Swan Pirate",
+		MobPos = CFrame.new(974.1, 133.3, 1241.7),
+	},
+	{
+		MinLv = 800,
+		MaxLv = 874,
+		QuestNpcPos = CFrame.new(637.0, 73.3, 918.2),
+		QuestPos = 2,
+		Mobs = "Factory Staff",
+		MobPos = CFrame.new(221.7, 73.0, -71.7),
+	},
+	{
+		MinLv = 875,
+		MaxLv = 899,
+		QuestNpcPos = CFrame.new(-2441.5, 73.0, -3217.7),
+		QuestPos = 1,
+		Mobs = "Marine Lieutenant",
+		MobPos = CFrame.new(-2902.1, 73.0, -3036.6),
+	},
+	{
+		MinLv = 900,
+		MaxLv = 949,
+		QuestNpcPos = CFrame.new(-2441.5, 73.0, -3217.7),
+		QuestPos = 2,
+		Mobs = "Marine Captain",
+		MobPos = CFrame.new(-1910.8, 73.0, -3267.5),
+	},
+	{
+		MinLv = 950,
+		MaxLv = 974,
+		QuestNpcPos = CFrame.new(-5494.6, 48.5, -794.5),
+		QuestPos = 1,
+		Mobs = "Zombie",
+		MobPos = CFrame.new(-5633.1, 126.1, -717.8),
+	},
+	{
+		MinLv = 975,
+		MaxLv = 999,
+		QuestNpcPos = CFrame.new(-5494.6, 48.5, -794.5),
+		QuestPos = 2,
+		Mobs = "Vampire",
+		MobPos = CFrame.new(-6020.4, 6.4, -1341.3),
+	},
+	{
+		MinLv = 1000,
+		MaxLv = 1049,
+		QuestNpcPos = CFrame.new(606.7, 401.5, -5372.1),
+		QuestPos = 1,
+		Mobs = "Snow Trooper",
+		MobPos = CFrame.new(534.3, 433.3, -5484.5),
+	},
+	{
+		MinLv = 1050,
+		MaxLv = 1099,
+		QuestNpcPos = CFrame.new(606.7, 401.5, -5372.1),
+		QuestPos = 2,
+		Mobs = "Winter Warrior",
+		MobPos = CFrame.new(1236.8, 461.2, -5191.0),
+	},
+	{
+		MinLv = 1100,
+		MaxLv = 1124,
+		QuestNpcPos = CFrame.new(-6229.9, 81.8, -4852.1),
+		QuestPos = 1,
+		Mobs = "Lab Subordinate",
+		MobPos = CFrame.new(-5789.3, 81.9, -4490.1),
+	},
+	{
+		MinLv = 1125,
+		MaxLv = 1174,
+		QuestNpcPos = CFrame.new(-6229.9, 81.8, -4852.1),
+		QuestPos = 2,
+		Mobs = "Horned Warrior",
+		MobPos = CFrame.new(-6404.0, 35.4, -5902.6),
+	},
+	{
+		MinLv = 1175,
+		MaxLv = 1199,
+		QuestNpcPos = CFrame.new(-5402.4, 29.2, -5369.8),
+		QuestPos = 1,
+		Mobs = "Magma Ninja",
+		MobPos = CFrame.new(-5761.2, 29.2, -5531.1),
+	},
+	{
+		MinLv = 1200,
+		MaxLv = 1249,
+		QuestNpcPos = CFrame.new(-5402.4, 29.2, -5369.8),
+		QuestPos = 2,
+		Mobs = "Lava Pirate",
+		MobPos = CFrame.new(-5106.3, 29.2, -4970.7),
+	},
+	{
+		MinLv = 1250,
+		MaxLv = 1274,
+		QuestNpcPos = CFrame.new(1034.8, 125.1, 32910.8),
+		QuestPos = 1,
+		Mobs = "Ship Deckhand",
+		MobPos = CFrame.new(916.4, 125.1, 32932.5),
+	},
+	{
+		MinLv = 1275,
+		MaxLv = 1299,
+		QuestNpcPos = CFrame.new(1034.8, 125.1, 32910.8),
+		QuestPos = 2,
+		Mobs = "Ship Engineer",
+		MobPos = CFrame.new(917.7, 43.6, 32780.2),
+	},
+		{
+		MinLv = 1300,
+		MaxLv = 1324,
+		QuestNpcPos = CFrame.new(973.7, 125.1, 33247.8),
+		QuestPos = 2,
+		Mobs = "Ship Steward",
+		MobPos = CFrame.new(918.5, 129.6, 33441.8),
+	},
+		{
+		MinLv = 1325,
+		MaxLv = 1349,
+		QuestNpcPos = CFrame.new(973.7, 125.1, 33247.8),
+		QuestPos = 2,
+		Mobs = "Ship Officer",
+		MobPos = CFrame.new(915.1, 181.5, 33315.0),
+	},
+	{
+		MinLv = 1350,
+		MaxLv = 1374,
+		QuestNpcPos = CFrame.new(5671.2, 28.2, -6481.4),
+		QuestPos = 1,
+		Mobs = "Arctic Warrior",
+		MobPos = CFrame.new(5993.6, 57.6, -6182.1),
+	},
+	{
+		MinLv = 1375,
+		MaxLv = 1424,
+		QuestNpcPos = CFrame.new(5671.2, 28.2, -6481.4),
+		QuestPos = 2,
+		Mobs = "Snow Lurker",
+		MobPos = CFrame.new(5517.9, 60.6, -6829.5),
+	},
+	{
+		MinLv = 1425,
+		MaxLv = 1449,
+		QuestNpcPos = CFrame.new(-3054.3, 239.7, -10148.8),
+		QuestPos = 1,
+		Mobs = "Sea Soldier",
+		MobPos = CFrame.new(-3235.0, 63.7, -9731.4),
+	},
+	{
+		MinLv = 1450,
+		MaxLv = 2799,
+		QuestNpcPos = CFrame.new(-3054.3, 239.7, -10148.8),
+		QuestPos = 2,
+		Mobs = "Water Fighter",
+		MobPos = CFrame.new(-3436.0, 290.2, -10503.8),
+	},
+}
+
+local Config = {
+	AutoFarm = false,
+	TPMode = "Tween",
+	TweenSpeed = 100,
+	WeaponSlot = 1,
+	AutoHaki = true,
+	Destroyed = false,
+}
+
+local function hasValidPos(cf)
+	return typeof(cf) == "CFrame" and cf.Position.Magnitude > 5
+end
+
+local function equipWeaponSlot(slot)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum then return end
+
+	local equippedTool = char:FindFirstChildOfClass("Tool")
+	if equippedTool then return end
+
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if not backpack then return end
+
+	local tools = backpack:GetChildren()
+	local targetTool = tools[slot]
+	if targetTool and targetTool:IsA("Tool") then
+		hum:EquipTool(targetTool)
+	end
+end
+
+local function ensureHaki()
+	if not Config.AutoHaki then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	if not char:FindFirstChild("HasBuso") then
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.J, false, game)
+		task.wait(0.05)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.J, false, game)
+	end
+end
+
+local connections = {}
+local activeMobs = {}
+local anchoredMobs = {}
+local currentAnchoredMob = nil
+local enemiesFolder = workspace:WaitForChild("Enemies")
+
+local function setMobAnchored(mob, shouldAnchor)
+	if not mob then return end
+
+	if shouldAnchor then
+		local entry = anchoredMobs[mob]
+		if not entry then
+			entry = { parts = {} }
+			anchoredMobs[mob] = entry
+		end
+		for _, desc in ipairs(mob:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				if entry.parts[desc] == nil then
+					entry.parts[desc] = desc.Anchored
+				end
+				desc.Anchored = true
+			end
+		end
+	else
+		local entry = anchoredMobs[mob]
+		if entry then
+			for part, prevAnchored in pairs(entry.parts) do
+				if part and part.Parent then
+					part.Anchored = prevAnchored
+				end
+			end
+			anchoredMobs[mob] = nil
+		end
+		for _, desc in ipairs(mob:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				desc.Anchored = false
+			end
+		end
+	end
+end
+
+local function unanchorAllMobs()
+	for mob in pairs(anchoredMobs) do
+		setMobAnchored(mob, false)
+	end
+	table.clear(anchoredMobs)
+	currentAnchoredMob = nil
+end
+
+local function updateTargetAnchor(targetMob, active)
+	if currentAnchoredMob and currentAnchoredMob ~= targetMob then
+		setMobAnchored(currentAnchoredMob, false)
+		currentAnchoredMob = nil
+	end
+
+	if active and targetMob and targetMob.Parent == enemiesFolder then
+		local hum = targetMob:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 then
+			setMobAnchored(targetMob, true)
+			currentAnchoredMob = targetMob
+			return
+		end
+	end
+
+	if currentAnchoredMob then
+		setMobAnchored(currentAnchoredMob, false)
+		currentAnchoredMob = nil
+	end
+end
+
+local function addMob(mob)
+	if not mob or not mob:IsA("Model") or mob.Parent ~= enemiesFolder then return end
+	local hrp = mob:FindFirstChild("HumanoidRootPart") or mob:WaitForChild("HumanoidRootPart", 0.5)
+	if hrp and hrp:IsA("BasePart") then
+		activeMobs[mob] = true
+	end
+end
+
+local function removeMob(mob)
+	if anchoredMobs[mob] or currentAnchoredMob == mob then
+		setMobAnchored(mob, false)
+		if currentAnchoredMob == mob then
+			currentAnchoredMob = nil
+		end
+	end
+	activeMobs[mob] = nil
+end
+
+local function matchesMob(farm, mobName)
+	if type(farm.Mobs) == "table" then
+		return table.find(farm.Mobs, mobName) ~= nil
+	end
+	return mobName == farm.Mobs
+end
+
+local function isValidMob(mob, farm)
+	if not mob or not mob:IsA("Model") or mob.Parent ~= enemiesFolder then
+		return false
+	end
+	if farm and not matchesMob(farm, mob.Name) then
+		return false
+	end
+	local hum = mob:FindFirstChildOfClass("Humanoid")
+	local mobHRP = mob:FindFirstChild("HumanoidRootPart")
+	return hum ~= nil and hum.Health > 0 and mobHRP ~= nil and mobHRP:IsA("BasePart")
+end
+
+for _, mob in ipairs(enemiesFolder:GetChildren()) do
+	addMob(mob)
+end
+
+table.insert(connections, enemiesFolder.ChildAdded:Connect(function(mob)
+	task.defer(addMob, mob)
+end))
+
+table.insert(connections, enemiesFolder.ChildRemoved:Connect(removeMob))
+
+local farmThread = nil
+local farmRunId = 0
+
+local function getHRP()
+	if Config.Destroyed then return nil end
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local flyParts = nil
+local flyConnection = nil
+local flyPaused = false
+
+local function stopFly()
+	if flyConnection then
+		flyConnection:Disconnect()
+		flyConnection = nil
+	end
+	if flyParts then
+		if flyParts.bodyGyro then flyParts.bodyGyro:Destroy() end
+		if flyParts.bodyVelocity then flyParts.bodyVelocity:Destroy() end
+		flyParts = nil
+	end
+	flyPaused = false
+end
+
+local function startFly()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp or Config.Destroyed then return end
+	if flyParts and flyParts.hrp == hrp and flyParts.hrp.Parent then return end
+	stopFly()
+
+	local bodyGyro = Instance.new("BodyGyro")
+	bodyGyro.Name = "HubFlyGyro"
+	bodyGyro.P = 9e4
+	bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+	bodyGyro.CFrame = hrp.CFrame
+	bodyGyro.Parent = hrp
+
+	local bodyVelocity = Instance.new("BodyVelocity")
+	bodyVelocity.Name = "HubFlyVel"
+	bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	bodyVelocity.Velocity = Vector3.zero
+	bodyVelocity.Parent = hrp
+
+	flyParts = { bodyGyro = bodyGyro, bodyVelocity = bodyVelocity, hrp = hrp }
+
+	flyConnection = RunService.RenderStepped:Connect(function()
+		if Config.Destroyed or not flyParts then return end
+		local h = flyParts.hrp
+		if not h or not h.Parent then
+			stopFly()
+			return
+		end
+		if flyPaused then return end
+
+		flyParts.bodyVelocity.Velocity = Vector3.zero
+		flyParts.bodyGyro.CFrame = h.CFrame
+	end)
+end
+
+local function stopFarmLoop()
+	farmRunId += 1
+	Config.AutoFarm = false
+	unanchorAllMobs()
+	stopFly()
+end
+
+local function cleanupHub()
+	if Config.Destroyed then return end
+	stopFarmLoop()
+	Config.Destroyed = true
+
+	for _, conn in ipairs(connections) do
+		if conn and conn.Connected then
+			conn:Disconnect()
+		end
+	end
+	table.clear(connections)
+	table.clear(activeMobs)
+
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		local bv = hrp:FindFirstChild("FarmAntiGravityBV")
+		if bv then bv:Destroy() end
+	end
+
+	pcall(function()
+		Rayfield:Destroy()
+	end)
+end
+
+local function getPlayerLevel()
+	local dataFolder = LocalPlayer:FindFirstChild("Data")
+	local lvObj = dataFolder and dataFolder:FindFirstChild("Level")
+	return lvObj and lvObj.Value or 800
+end
+
+local function getCurrentFarm()
+	local lv = getPlayerLevel() or 0
+	for _, f in ipairs(FarmList) do
+		if lv >= f.MinLv and lv <= f.MaxLv then
+			return f
+		end
+	end
+	return FarmList[#FarmList]
+end
+
+local function clickScreenPos(pos2D, holdTime)
+	if not pos2D then return end
+	VirtualInputManager:SendMouseButtonEvent(pos2D.X, pos2D.Y, 0, true, game, 1)
+	task.wait(holdTime or 0.1)
+	VirtualInputManager:SendMouseButtonEvent(pos2D.X, pos2D.Y, 0, false, game, 1)
+end
+
+local function moveTo(targetCFrame)
+	if Config.Destroyed or not hasValidPos(targetCFrame) then return end
+	local hrp = getHRP()
+	if not hrp then return end
+
+	if Config.TPMode == "CFrame" then
+		hrp.CFrame = targetCFrame
+		return
+	end
+
+	local speed = math.max(Config.TweenSpeed or 100, 10)
+	local dist = (hrp.Position - targetCFrame.Position).Magnitude
+	if dist < 5 then
+		hrp.CFrame = targetCFrame
+		return
+	end
+
+	local oldBV = hrp:FindFirstChild("FarmAntiGravityBV")
+	if oldBV then oldBV:Destroy() end
+
+	local bv = Instance.new("BodyVelocity")
+	bv.Name = "FarmAntiGravityBV"
+	bv.Velocity = Vector3.zero
+	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+	bv.Parent = hrp
+
+	local noclipConn = RunService.Stepped:Connect(function()
+		if Config.Destroyed or not LocalPlayer.Character then return end
+		for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end)
+
+	local tween = TweenService:Create(
+		hrp,
+		TweenInfo.new(dist / speed, Enum.EasingStyle.Linear),
+		{ CFrame = targetCFrame }
+	)
+
+	local done = false
+	tween.Completed:Connect(function()
+		done = true
+	end)
+
+	tween:Play()
+	while not done and Config.AutoFarm and not Config.Destroyed do
+		if not getHRP() then break end
+		task.wait()
+	end
+
+	if not done then
+		tween:Cancel()
+	end
+
+	if noclipConn then noclipConn:Disconnect() end
+	if bv and bv.Parent then bv:Destroy() end
+end
+
+local function takeQuest(farm)
+	if not farm or not hasValidPos(farm.QuestNpcPos) or Config.Destroyed or not Config.AutoFarm then return end
+	moveTo(farm.QuestNpcPos)
+	task.wait(0.4)
+	clickScreenPos(Vector2.new(0, 0), 0.05)
+	if Config.Destroyed or not Config.AutoFarm then return end
+	task.wait(1.0)
+	clickScreenPos(QUEST_POS[farm.QuestPos], 0.05)
+	task.wait(0.8)
+	if Config.AutoFarm and not Config.Destroyed then
+		clickScreenPos(Vector2.new(972, 347), 0.05)
+		task.wait(0.5)
+	end
+end
+
+local function findTargetMob(farm)
+	local hrp = getHRP()
+	local originPos = hrp and hrp.Position or (farm and hasValidPos(farm.MobPos) and farm.MobPos.Position) or Vector3.zero
+
+	local bestMob, bestHRP, bestHum = nil, nil, nil
+	local bestDist = math.huge
+
+	local function consider(mob)
+		if isValidMob(mob, farm) then
+			activeMobs[mob] = true
+			local mobHRP = mob:FindFirstChild("HumanoidRootPart")
+			local hum = mob:FindFirstChildOfClass("Humanoid")
+			local dist = (originPos - mobHRP.Position).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestMob = mob
+				bestHRP = mobHRP
+				bestHum = hum
+			end
+		end
+	end
+
+	for mob in pairs(activeMobs) do
+		consider(mob)
+	end
+
+	if not bestMob then
+		for _, mob in ipairs(enemiesFolder:GetChildren()) do
+			consider(mob)
+		end
+	end
+
+	return bestMob, bestHRP, bestHum
+end
+
+local function attackMob(mob, mobHRP, hum)
+	local hrp = getHRP()
+	if not hrp or not mobHRP or not hum or Config.Destroyed then return end
+
+	local cam = workspace.CurrentCamera
+	local cx = cam and (cam.ViewportSize.X * 0.5) or 500
+	local cy = cam and (cam.ViewportSize.Y * 0.5) or 300
+
+	local hitPos = mobHRP.Position + Vector3.new(0, 5, 0)
+	hrp.CFrame = CFrame.lookAt(hitPos, mobHRP.Position)
+
+	VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+	task.wait(0.03)
+	VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+end
+
+local function cleanText(str)
+	if type(str) ~= "string" then return "" end
+	local s = string.lower(str)
+	s = string.gsub(s, "[%p%c]", " ")
+	s = string.gsub(s, "%s+", " ")
+	s = string.gsub(s, "^%s*(.-)%s*$", "%1")
+	return s
+end
+
+local function getQuestSectionText()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then return "" end
+
+	local hudRoot = pg:FindFirstChild("HUDRoot")
+	local questWindow = hudRoot and hudRoot:FindFirstChild("QuestWindow", true)
+	if not questWindow or not questWindow:IsA("GuiObject") or not questWindow.Visible then
+		return ""
+	end
+
+	local parts = {}
+	for _, desc in ipairs(questWindow:GetDescendants()) do
+		if desc:IsA("TextLabel") and desc.Visible and type(desc.Text) == "string" and desc.Text ~= "" then
+			table.insert(parts, desc.Text)
+		end
+	end
+
+	return cleanText(table.concat(parts, " "))
+end
+
+local function isQuestActive(farm)
+	if not farm or not farm.Mobs then return false end
+
+	local questText = getQuestSectionText()
+	if questText == "" then
+		return false
+	end
+
+	local words = {}
+	for w in string.gmatch(questText, "%S+") do
+		words[w] = true
+	end
+
+	local mobList = type(farm.Mobs) == "table" and farm.Mobs or { farm.Mobs }
+	for _, mobName in ipairs(mobList) do
+		local base = cleanText(mobName)
+		if base ~= "" then
+			local plural = base .. "s"
+			if words[plural] or words[base] then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function ensureQuest(farm)
+	if isQuestActive(farm) then
+		return farm
+	end
+
+	while Config.AutoFarm and not Config.Destroyed and not isQuestActive(farm) do
+		updateTargetAnchor(nil, false)
+		farm = getCurrentFarm()
+		takeQuest(farm)
+
+		local waited = 0
+		while Config.AutoFarm and not Config.Destroyed and not isQuestActive(farm) and waited < 1.2 do
+			task.wait(0.1)
+			waited += 0.1
+		end
+	end
+
+	if Config.AutoFarm and not Config.Destroyed and isQuestActive(farm) and farm and hasValidPos(farm.MobPos) then
+		moveTo(farm.MobPos)
+	end
+
+	return farm
+end
+
+local function waitAtFarmSpot(farm)
+	updateTargetAnchor(nil, false)
+	local hrp = getHRP()
+	if farm and hasValidPos(farm.MobPos) then
+		local distToSpot = hrp and (hrp.Position - farm.MobPos.Position).Magnitude or math.huge
+		if distToSpot > 10 then
+			moveTo(farm.MobPos)
+		end
+	end
+	task.wait(0.25)
+end
+
+local function fightMob(mob, mobHRP, hum, farm)
+	if not mob or not mobHRP or not hum then return end
+	moveTo(CFrame.new(mobHRP.Position + Vector3.new(0, 6, 0), mobHRP.Position))
+
+	if Config.AutoFarm and not Config.Destroyed and isValidMob(mob, farm) then
+		updateTargetAnchor(mob, true)
+		while Config.AutoFarm and not Config.Destroyed and mob.Parent == enemiesFolder and hum.Health > 0 and mobHRP.Parent do
+			equipWeaponSlot(Config.WeaponSlot)
+			updateTargetAnchor(mob, true)
+			attackMob(mob, mobHRP, hum)
+			task.wait(0.12)
+		end
+	end
+
+	updateTargetAnchor(nil, false)
+end
+
+local function runAutoFarmStep(runId)
+	if not Config.AutoFarm or Config.Destroyed or runId ~= farmRunId then
+		return
+	end
+
+	startFly()
+	ensureHaki()
+	equipWeaponSlot(Config.WeaponSlot)
+
+	local farm = getCurrentFarm()
+	farm = ensureQuest(farm)
+	if not Config.AutoFarm or Config.Destroyed or runId ~= farmRunId then return end
+
+	farm = getCurrentFarm()
+	local mob, mobHRP, hum = findTargetMob(farm)
+	if not mob then
+		waitAtFarmSpot(farm)
+	else
+		fightMob(mob, mobHRP, hum, farm)
+	end
+end
+
+local function startFarmLoop()
+	farmRunId += 1
+	local currentId = farmRunId
+	Config.AutoFarm = true
+
+	if farmThread and coroutine.status(farmThread) ~= "dead" then
+		return
+	end
+
+	farmThread = task.spawn(function()
+		while Config.AutoFarm and not Config.Destroyed and currentId == farmRunId do
+			runAutoFarmStep(currentId)
+			task.wait(0.05)
+		end
+
+		if currentId == farmRunId then
+			unanchorAllMobs()
+			stopFly()
+			farmThread = nil
+		end
+	end)
+end
+
+local Window = Rayfield:CreateWindow({
+	Name = "Blox Farm Hub",
+	LoadingTitle = "Blox Farm Hub",
+	LoadingSubtitle = "Manual Quest + Mob Cache",
+	ConfigurationSaving = {
+		Enabled = false,
+	},
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+local SettingsTab = Window:CreateTab("Settings", 4483345998)
+
+MainTab:CreateToggle({
+	Name = "Auto Farm",
+	CurrentValue = false,
+	Flag = "AutoFarmToggle",
+	Callback = function(Value)
+		if Value then
+			startFarmLoop()
+		else
+			stopFarmLoop()
+		end
+	end,
+})
+
+MainTab:CreateButton({
+	Name = "Đóng & Dọn Hub",
+	Callback = function()
+		cleanupHub()
+	end,
+})
+
+SettingsTab:CreateDropdown({
+	Name = "TP Mode",
+	Options = { "Tween", "CFrame" },
+	CurrentOption = { "Tween" },
+	MultipleOptions = false,
+	Flag = "TPModeDropdown",
+	Callback = function(Option)
+		local selected = type(Option) == "table" and Option[1] or Option
+		if selected then
+			Config.TPMode = selected
+		end
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "Tween Speed",
+	Range = { 50, 400 },
+	Increment = 10,
+	Suffix = "stud/s",
+	CurrentValue = 100,
+	Flag = "TweenSpeedSlider",
+	Callback = function(Value)
+		Config.TweenSpeed = Value
+	end,
+})
+
+SettingsTab:CreateButton({
+	Name = "Dọn Hub Ngay",
+	Callback = function()
+		cleanupHub()
+	end,
+})
