@@ -602,13 +602,32 @@ local function cleanText(str)
 	return s
 end
 
+local function isGuiActuallyVisible(gui)
+	local curr = gui
+	while curr and curr:IsA("GuiBase2d") do
+		if curr:IsA("GuiObject") and not curr.Visible then
+			return false
+		end
+		curr = curr.Parent
+	end
+	return true
+end
+
 local function getQuestSectionText()
 	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	if not pg then return "" end
 
+	local questWindow = nil
 	local hudRoot = pg:FindFirstChild("HUDRoot")
-	local questWindow = hudRoot and hudRoot:FindFirstChild("QuestWindow", true)
-	if not questWindow or not questWindow:IsA("GuiObject") or not questWindow.Visible then
+	if hudRoot then
+		questWindow = hudRoot:FindFirstChild("QuestWindow", true)
+	end
+	if not questWindow then
+		local mainGui = pg:FindFirstChild("Main")
+		questWindow = mainGui and mainGui:FindFirstChild("Quest", true)
+	end
+
+	if not questWindow or not questWindow:IsA("GuiObject") or not isGuiActuallyVisible(questWindow) then
 		return ""
 	end
 
@@ -630,17 +649,15 @@ local function isQuestActive(farm)
 		return false
 	end
 
-	local words = {}
-	for w in string.gmatch(questText, "%S+") do
-		words[w] = true
-	end
+	local paddedQuest = " " .. questText .. " "
 
 	local mobList = type(farm.Mobs) == "table" and farm.Mobs or { farm.Mobs }
 	for _, mobName in ipairs(mobList) do
 		local base = cleanText(mobName)
 		if base ~= "" then
 			local plural = base .. "s"
-			if words[plural] or words[base] then
+			if string.find(paddedQuest, " " .. base .. " ", 1, true)
+				or string.find(paddedQuest, " " .. plural .. " ", 1, true) then
 				return true
 			end
 		end
@@ -657,6 +674,11 @@ local function ensureQuest(farm)
 	while Config.AutoFarm and not Config.Destroyed and not isQuestActive(farm) do
 		updateTargetAnchor(nil, false)
 		farm = getCurrentFarm()
+		if not farm then
+			task.wait(0.2)
+			break
+		end
+
 		takeQuest(farm)
 
 		local waited = 0
